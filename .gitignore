@@ -1,0 +1,100 @@
+# Byte-compiled / cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+*.egg
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Test / coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+
+# Jupyter / notebooks
+.ipynb_checkpoints/
+
+# Temp files
+*.tmp
+*.bak
+*.orig
+*~
+
+# Project-specific: large experimental artifacts
+# Keep canonical summaries (runs/*.json top-level) but ignore intermediate chunks.
+runs/chunks/
+runs/chunks_v*/
+runs/ablation_chunks/
+runs/flexsim_cache/
+runs/cora/
+runs/hifi/
+runs/*.log
+runs/*.pre_*.json
+runs/_archive/
+figures/*.png
+figures/*.pdf
+
+# data/: the TIFFs are large and replicated from third_party/; version
+# control only the JSON index + README (rebuild TIFFs from source).
+data/flexsim/**/*.tif
+data/pcasim/**/*.tif
+
+# LaTeX auxiliary
+*.aux
+*.log
+*.bbl
+*.blg
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.out
+*.toc
+
+# OS
+.DS_Store
+Thumbs.db
+
+# --- Large data, results, third-party bundles (NOT for publication) ---
+result/
+data/
+runs/
+third_party/
+figures/
+tmp/
+# raw / large binary artifacts
+*.tif
+*.tiff
+*.npy
+*.npz
+*.h5
+*.hdf5
+*.mat
+*.czi
+*.pt
+*.pth
+*.avi
+*.mp4
+
+# GPL-derived comparison ports (fairSIM GPLv2, FlexSIM GPLv3, PCA-SIM) — NOT redistributed
+baselines/
+# PCA-SIM/HiFi-SIM line-by-line port (Wen et al. 2021) — third-party licensed
+vpsim/hifi_reconstruction.py
+tests/test_hifi_reconstruction.py

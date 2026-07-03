@@ -1,0 +1,423 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{mathtools}
+\usepackage{siunitx}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{hyperref}
+
+% paired delimiters
+\DeclarePairedDelimiter{\abs}{\lvert}{\rvert}
+\DeclarePairedDelimiter{\norm}{\lVert}{\rVert}
+
+\title{VP-SIM-v3: Variable-Projection Parameter Estimation for 2D SIM (Derivation)}
+\author{}
+\date{}
+
+\newcommand{\F}{\mathcal{F}}
+\newcommand{\FInv}{\mathcal{F}^{-1}}
+\newcommand{\ii}{\mathrm{i}}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\w}{\bm{\omega}}
+\newcommand{\q}{\bm{q}}
+\newcommand{\rvec}{\bm{r}}
+\newcommand{\kvec}{\bm{k}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This note derives the VP-SIM-v3 illumination wave-vector estimation method used for 2D structured illumination microscopy (SIM).
+The core idea is to cast wave-vector estimation as a separable nonlinear least-squares problem:
+for each candidate frequency shift $\q$ (nonlinear), the optimal complex scaling factors of the first-order bands (linear) have a closed form via variable projection.
+VP-SIM-v3 accelerates the integer-pixel search by FFT-based correlation maps, introduces OTF-regularized ``object-space proxies'' and SNR-inspired weighting, and refines $\q$ to subpixel accuracy with a local quadratic fit to the exact VP objective.
+\end{abstract}
+
+\section{2D-SIM forward model}
+
+Let $o(\rvec)$ be the fluorophore distribution, $h(\rvec)$ the detection PSF, and $n(\rvec)$ measurement noise.
+For a given illumination direction $\theta$ and phase step index $m\in\{0,1,2\}$, the excitation pattern is modeled as
+\begin{equation}
+i_{\theta,m}(\rvec)=1 + \gamma \cos\!\big(2\pi\,\q_\theta^\top \rvec + \phi_{\theta,m}\big),
+\end{equation}
+where $\gamma\in[0,1]$ is the modulation depth, $\q_\theta$ is the illumination spatial frequency vector (cycles per meter), and $\phi_{\theta,m}$ is the phase.
+
+The raw widefield image is
+\begin{equation}
+y_{\theta,m}(\rvec) = \big(o(\rvec)\, i_{\theta,m}(\rvec)\big) \ast h(\rvec) + n_{\theta,m}(\rvec).
+\end{equation}
+
+Taking the Fourier transform (spatial frequency $\w$), with $O(\w)=\F\{o\}$ and $H(\w)=\F\{h\}$:
+\begin{align}
+Y_{\theta,m}(\w)
+&= H(\w)\Big(
+O(\w)
++ \frac{\gamma}{2}e^{+\ii \phi_{\theta,m}}\,O(\w-\q_\theta)
++ \frac{\gamma}{2}e^{-\ii \phi_{\theta,m}}\,O(\w+\q_\theta)
+\Big) + N_{\theta,m}(\w).
+\label{eq:sim_spectrum}
+\end{align}
+Eq.~\eqref{eq:sim_spectrum} shows three bands: the baseband $O(\w)$ and two first-order sidebands $O(\w\mp\q_\theta)$.
+
+\subsection{Discrete frequency index (pixel) convention}
+
+In practice we work on an $H\times W$ grid with pixel size $\Delta x$ (meters).
+The discrete Fourier grid step is $\Delta f_x = 1/(W\Delta x)$ and $\Delta f_y = 1/(H\Delta x)$.
+Thus a physical illumination frequency vector $\q_\theta$ (cycles/m) corresponds to a DFT shift (in \emph{pixels}) given by
+\begin{equation}
+\q_{\theta,\text{px}}=
+\begin{bmatrix}
+q_{y,\text{px}}\\ q_{x,\text{px}}
+\end{bmatrix}
+=
+\begin{bmatrix}
+q_y /(1/(H\Delta x))\\
+q_x /(1/(W\Delta x))
+\end{bmatrix}
+=
+\begin{bmatrix}
+q_y\,H\Delta x\\
+q_x\,W\Delta x
+\end{bmatrix}.
+\end{equation}
+VP-SIM-v3 estimates $\q_{\theta,\text{px}}$.
+
+\section{Three-phase demodulation: obtaining band spectra}
+
+Assume three phase steps $\phi_{\theta,m}$ are approximately equally spaced by $2\pi/3$:
+\begin{equation}
+\phi_{\theta,m}=\phi_{\theta,0} + \frac{2\pi}{3}m,\qquad m=0,1,2.
+\end{equation}
+
+Define the unknown band spectra (still multiplied by the OTF):
+\begin{align}
+B_{0,\theta}(\w) &\coloneqq H(\w)\,O(\w),\\
+B_{+,\theta}(\w) &\coloneqq \frac{\gamma}{2}e^{+\ii \phi_{\theta,0}}\,H(\w)\,O(\w-\q_\theta),\\
+B_{-,\theta}(\w) &\coloneqq \frac{\gamma}{2}e^{-\ii \phi_{\theta,0}}\,H(\w)\,O(\w+\q_\theta).
+\end{align}
+Then Eq.~\eqref{eq:sim_spectrum} becomes
+\begin{equation}
+Y_{\theta,m}(\w)=B_{0,\theta}(\w)+e^{+\ii \frac{2\pi}{3}m}B_{+,\theta}(\w)+e^{-\ii \frac{2\pi}{3}m}B_{-,\theta}(\w)+N_{\theta,m}(\w).
+\end{equation}
+
+At each frequency $\w$, stacking $m=0,1,2$ gives a $3\times 3$ linear system:
+\begin{equation}
+\begin{bmatrix}
+Y_{\theta,0}\\Y_{\theta,1}\\Y_{\theta,2}
+\end{bmatrix}
+=
+\underbrace{
+\begin{bmatrix}
+1 & 1 & 1\\
+1 & e^{+\ii\frac{2\pi}{3}} & e^{-\ii\frac{2\pi}{3}}\\
+1 & e^{+\ii\frac{4\pi}{3}} & e^{-\ii\frac{4\pi}{3}}
+\end{bmatrix}}_{\mathbf{A}}
+\begin{bmatrix}
+B_{0,\theta}\\B_{+,\theta}\\B_{-,\theta}
+\end{bmatrix}
++
+\begin{bmatrix}
+N_{\theta,0}\\N_{\theta,1}\\N_{\theta,2}
+\end{bmatrix}.
+\end{equation}
+
+Since $\mathbf{A}$ is a (scaled) DFT matrix, $\mathbf{A}^{-1}=\frac{1}{3}\mathbf{A}^\ast$.
+Therefore,
+\begin{equation}
+\begin{bmatrix}
+B_{0,\theta}\\B_{+,\theta}\\B_{-,\theta}
+\end{bmatrix}
+=
+\frac{1}{3}
+\begin{bmatrix}
+1 & 1 & 1\\
+1 & e^{-\ii\frac{2\pi}{3}} & e^{-\ii\frac{4\pi}{3}}\\
+1 & e^{+\ii\frac{2\pi}{3}} & e^{+\ii\frac{4\pi}{3}}
+\end{bmatrix}
+\begin{bmatrix}
+Y_{\theta,0}\\Y_{\theta,1}\\Y_{\theta,2}
+\end{bmatrix}.
+\label{eq:demod}
+\end{equation}
+
+Eq.~\eqref{eq:demod} is the standard three-phase demodulation used in 2D SIM.
+
+\section{OTF-regularized ``object-space proxies''}
+
+In the passband, $B_{0,\theta}(\w)=H(\w)O(\w)$.
+To compare different bands in a way that reduces OTF-induced bias and suppresses high-noise regions, VP-SIM-v3 forms a Wiener-like regularized division by the OTF:
+\begin{equation}
+\tilde{U}(\w)=\frac{B_{0,\theta}(\w)\,H^\ast(\w)}{|H(\w)|^2+\lambda},
+\qquad
+\tilde{V}_{\pm}(\w)=\frac{B_{\pm,\theta}(\w)\,H^\ast(\w)}{|H(\w)|^2+\lambda},
+\label{eq:wiener_proxy}
+\end{equation}
+for $\w$ such that $|H(\w)|$ is above a threshold; elsewhere the proxies are set to $0$.
+Here $\lambda>0$ is a small regularization parameter.
+
+Heuristically, in regions where $|H(\w)|^2\gg\lambda$ we have $\tilde{U}(\w)\approx O(\w)$ and $\tilde{V}_{+}(\w)\approx \frac{\gamma}{2}e^{+\ii\phi_{\theta,0}} O(\w-\q_\theta)$.
+
+\section{A separable nonlinear least-squares problem for \texorpdfstring{$\q$}{q}}
+
+\subsection{Overlap regions and the linear model}
+
+For a candidate shift $\q$ (in pixels on the discrete Fourier grid), define the \emph{aligned} first-order proxies in object coordinates:
+\begin{equation}
+\tilde{V}_{+}^{(\q)}(\w) \coloneqq \tilde{V}_{+}(\w+\q),
+\qquad
+\tilde{V}_{-}^{(-\q)}(\w) \coloneqq \tilde{V}_{-}(\w-\q).
+\end{equation}
+(Implementationally this is evaluated via Fourier shift theorem / phase ramps on the discrete array.)
+
+Let $\Omega(\q)$ denote the set of frequencies where both $\tilde{U}(\w)$ and the aligned sideband are valid (OTF support + a circular mask).
+Over $\Omega(\q)$ we model each aligned sideband as a complex scalar times the baseband:
+\begin{equation}
+\tilde{V}_{+}^{(\q)}(\w) = \alpha_+ \tilde{U}(\w) + \epsilon_+(\w),
+\qquad
+\tilde{V}_{-}^{(-\q)}(\w) = \alpha_- \tilde{U}(\w) + \epsilon_-(\w),
+\label{eq:scalar_model}
+\end{equation}
+where $\alpha_\pm\in\mathbb{C}$ absorb $(\gamma/2)e^{\pm \ii \phi_{\theta,0}}$ and residual OTF ratio effects, and $\epsilon_\pm$ are mismatch + noise terms.
+
+\subsection{Weighted least squares objective}
+
+Define nonnegative weights $w(\w)\ge 0$ on the base region. VP-SIM-v3 uses a radial high-frequency boost and an OTF-SNR proxy (details in Sec.~\ref{sec:weights}).
+The VP objective is
+\begin{align}
+J(\q,\alpha_+,\alpha_-)
+&= \sum_{\w\in\Omega(\q)} w(\w)\,\abs{\tilde{V}_{+}^{(\q)}(\w) - \alpha_+ \tilde{U}(\w)}^2
++ \sum_{\w\in\Omega(\q)} w(\w)\,\abs{\tilde{V}_{-}^{(-\q)}(\w) - \alpha_- \tilde{U}(\w)}^2.
+\label{eq:vp_obj}
+\end{align}
+This is \emph{separable nonlinear least squares}: $\q$ is nonlinear, while $\alpha_\pm$ enter linearly.
+
+\subsection{Variable projection: eliminating $\alpha_\pm$ in closed form}
+
+Fix $\q$. Consider the first term in \eqref{eq:vp_obj}.
+Define the weighted inner product and norm over $\Omega(\q)$:
+\begin{equation}
+\langle a,b\rangle_w \coloneqq \sum_{\w\in\Omega(\q)} w(\w)\, a^\ast(\w)\,b(\w),
+\qquad
+\norm{a}_w^2 \coloneqq \langle a,a\rangle_w.
+\end{equation}
+Then the first term is $\norm{\tilde{V}_+^{(\q)}-\alpha_+\tilde{U}}_w^2$.
+Expanding:
+\begin{align}
+\norm{\tilde{V}_+^{(\q)}-\alpha_+\tilde{U}}_w^2
+&=
+\langle \tilde{V}_+^{(\q)}-\alpha_+\tilde{U},\tilde{V}_+^{(\q)}-\alpha_+\tilde{U}\rangle_w \\
+&=\norm{\tilde{V}_+^{(\q)}}_w^2 - \alpha_+ \langle \tilde{U},\tilde{V}_+^{(\q)}\rangle_w
+- \alpha_+^\ast \langle \tilde{V}_+^{(\q)},\tilde{U}\rangle_w + |\alpha_+|^2\norm{\tilde{U}}_w^2.
+\end{align}
+Differentiate w.r.t. $\alpha_+^\ast$ and set to zero:
+\begin{equation}
+\frac{\partial}{\partial \alpha_+^\ast}\norm{\tilde{V}_+^{(\q)}-\alpha_+\tilde{U}}_w^2
+= -\langle \tilde{V}_+^{(\q)},\tilde{U}\rangle_w + \alpha_+ \norm{\tilde{U}}_w^2 = 0,
+\end{equation}
+so the optimal scaling is
+\begin{equation}
+\alpha_+^\star(\q) = \frac{\langle \tilde{V}_+^{(\q)},\tilde{U}\rangle_w}{\norm{\tilde{U}}_w^2}.
+\label{eq:alpha_star}
+\end{equation}
+Similarly,
+\begin{equation}
+\alpha_-^\star(\q) = \frac{\langle \tilde{V}_-^{(-\q)},\tilde{U}\rangle_w}{\norm{\tilde{U}}_w^2}.
+\end{equation}
+
+Plugging \eqref{eq:alpha_star} back yields the reduced (projected) residual:
+\begin{equation}
+J^\star(\q)=
+\norm{\tilde{V}_+^{(\q)}}_w^2 - \frac{\abs{\langle \tilde{V}_+^{(\q)},\tilde{U}\rangle_w}^2}{\norm{\tilde{U}}_w^2}
++
+\norm{\tilde{V}_-^{(-\q)}}_w^2 - \frac{\abs{\langle \tilde{V}_-^{(-\q)},\tilde{U}\rangle_w}^2}{\norm{\tilde{U}}_w^2}.
+\end{equation}
+
+\subsection{Coherence score}
+
+To remove sensitivity to energy scaling and obtain a bounded score, define the weighted coherence (normalized correlation):
+\begin{equation}
+\rho_+(\q)\coloneqq
+\frac{\abs{\langle \tilde{V}_+^{(\q)},\tilde{U}\rangle_w}}
+{\sqrt{\norm{\tilde{U}}_w^2\,\norm{\tilde{V}_+^{(\q)}}_w^2}},
+\qquad
+\rho_-(\q)\coloneqq
+\frac{\abs{\langle \tilde{V}_-^{(-\q)},\tilde{U}\rangle_w}}
+{\sqrt{\norm{\tilde{U}}_w^2\,\norm{\tilde{V}_-^{(-\q)}}_w^2}}.
+\end{equation}
+Then $\rho_\pm(\q)\in[0,1]$.
+VP-SIM-v3 maximizes the combined score
+\begin{equation}
+S(\q)\coloneqq \rho_+^2(\q) + \rho_-^2(\q),
+\label{eq:score}
+\end{equation}
+subject to overlap constraints (Sec.~\ref{sec:qc}).
+
+\section{Fast integer-\texorpdfstring{$\q$}{q} search via FFT correlation maps}
+
+Directly evaluating $S(\q)$ for each candidate integer shift would be expensive if done by explicit shifting.
+Instead, note that inner products of the form $\sum_{\w} a^\ast(\w) b(\w+\q)$ are cross-correlations, which can be computed for all integer $\q$ with FFTs.
+
+Define discrete arrays on the DFT grid (indexing suppressed):
+\begin{equation}
+A \coloneqq w\cdot \tilde{U},\quad
+D_{uu}\coloneqq w\cdot \abs{\tilde{U}}^2,\quad
+M \coloneqq \mathbf{1}_{\Omega_0},
+\end{equation}
+where $\Omega_0$ is the base mask in object coordinates (OTF support $\cap$ circular mask).
+For a sideband proxy $V$ (either $\tilde{V}_+$ or $\tilde{V}_-$), define
+\begin{equation}
+D_{vv}\coloneqq \abs{V}^2,\qquad
+\text{and}\quad
+B \coloneqq M\cdot V.
+\end{equation}
+
+Then for an integer shift $\q$,
+\begin{align}
+\mathrm{uv}(\q) &\coloneqq \sum_{\w} A^\ast(\w)\,B(\w+\q),\\
+\mathrm{uu}(\q) &\coloneqq \sum_{\w} D_{uu}(\w)\,M(\w+\q),\\
+\mathrm{vv}(\q) &\coloneqq \sum_{\w} M(\w)\,D_{vv}(\w+\q),\\
+n(\q) &\coloneqq \sum_{\w} M(\w)\,M(\w+\q).
+\end{align}
+All of these are cross-correlations and can be computed as
+\begin{equation}
+\mathrm{corr}(X,Y) = \FInv\Big( \F(X)^\ast \cdot \F(Y)\Big).
+\end{equation}
+From these maps, for each integer $\q$ we compute
+\begin{equation}
+\rho(\q) = \frac{|\mathrm{uv}(\q)|}{\sqrt{\mathrm{uu}(\q)\,\mathrm{vv}(\q)}+\varepsilon},
+\qquad
+\alpha^\star(\q) = \frac{\mathrm{uv}(\q)}{\mathrm{uu}(\q)+\varepsilon},
+\end{equation}
+with a small $\varepsilon>0$.
+
+Finally, the combined integer score map is
+\begin{equation}
+S_{\text{int}}(\q)=\rho_+^2(\q)+\rho_-^2(-\q),
+\end{equation}
+because the $-1$ band must be aligned by $-\q$.
+
+\section{Weights and masking}
+\label{sec:weights}
+
+VP-SIM-v3 uses the base mask $M=\mathbf{1}_{\Omega_0}$ defined by:
+(i) an OTF amplitude threshold $|H(\w)|>\tau\max|H|$,
+(ii) a circular passband fraction $r\le r_{\max}$, and
+(iii) an optional inner exclusion radius $r\ge r_{\min}$.
+
+The weight in the implementation is
+\begin{equation}
+w(\w)=
+M(\w)\cdot
+\underbrace{\left(r(\w)\right)^{\beta}}_{\text{high-frequency boost}}
+\cdot
+\underbrace{\left(\frac{|H(\w)|^2}{|H(\w)|^2+\lambda}\right)^{p}}_{\text{OTF/SNR proxy}},
+\label{eq:weight}
+\end{equation}
+where $r(\w)\in[0,1]$ is the normalized radius from the DFT origin, $\beta\ge 0$ controls the high-frequency emphasis, and $p\ge 0$ controls how strongly the OTF proxy suppresses near-cutoff regions.
+
+A two-stage strategy is used:
+Stage~1 uses $\beta=0$ for robustness; if coherence is high enough, Stage~2 uses $\beta>0$ to increase precision.
+
+\section{Quality control (QC) and search strategy}
+\label{sec:qc}
+
+\subsection{Local search with global fallback}
+
+An initial guess $\q_0$ is obtained by locating prominent peaks in the demodulated first-order spectra.
+The integer score map $S_{\text{int}}(\q)$ is searched in a window
+$\norm{\q-\q_0}_\infty\le R$ (with step $\Delta$),
+subject to a minimum overlap constraint $n(\q)\ge n_{\min}$.
+
+If the best local peak score is too low, VP-SIM-v3 falls back to a global annulus search
+$r_{\min}\le \norm{\q}\le r_{\max}$ to avoid local traps.
+
+\subsection{Peak-to-sidelobe ratio}
+
+To assess reliability and decide whether subpixel refinement is safe, VP-SIM-v3 computes a peak-to-sidelobe ratio (PSR) on $S_{\text{int}}(\q)$:
+\begin{equation}
+\mathrm{PSR} = \frac{S(\q_{\max})}{S(\q_{\text{2nd}})+\varepsilon},
+\end{equation}
+where $\q_{\text{2nd}}$ is the best peak outside an exclusion radius around $\q_{\max}$.
+A z-score variant can also be used:
+\begin{equation}
+\mathrm{PSR}_z=\frac{S(\q_{\max})-\mu_{\text{bg}}}{\sigma_{\text{bg}}+\varepsilon}.
+\end{equation}
+Subpixel refinement is only performed if coherence and PSR exceed thresholds.
+
+\section{Subpixel refinement by local quadratic fit}
+
+The integer estimate $\q_{\text{int}}$ is refined to subpixel accuracy by optimizing the \emph{exact} score \eqref{eq:score}.
+For a non-integer $\q$, the aligned spectra are evaluated with the Fourier shift theorem:
+\begin{equation}
+\FInv\{V(\w+\q)\} = e^{+2\pi \ii \q^\top \rvec}\FInv\{V(\w)\}.
+\end{equation}
+Thus one can compute $V(\w+\q)$ by:
+(i) inverse FFT to the spatial domain,
+(ii) multiply by a phase ramp, and
+(iii) FFT back.
+
+\subsection{Quadratic model and update}
+
+Let $\q=(q_y,q_x)$.
+At the current iterate $\q^{(t)}$, evaluate $S(\q)$ at 9 offsets:
+\[
+(0,0),\ (\pm h,0),\ (0,\pm h),\ (\pm h,\pm h),
+\]
+obtaining values $f_i$ at offsets $(x_i,y_i)$ with $x_i=\Delta q_y$ and $y_i=\Delta q_x$.
+
+Fit a quadratic
+\begin{equation}
+f(x,y)=a x^2 + b y^2 + c xy + d x + e y + f_0
+\end{equation}
+by least squares:
+\begin{equation}
+\bm{f}=\mathbf{A}\bm{\theta},\quad
+\mathbf{A}_{i,:}=\begin{bmatrix}x_i^2 & y_i^2 & x_i y_i & x_i & y_i & 1\end{bmatrix},\quad
+\bm{\theta}=\begin{bmatrix}a&b&c&d&e&f_0\end{bmatrix}^\top,
+\end{equation}
+so $\bm{\theta}=\arg\min_{\bm{\theta}}\norm{\mathbf{A}\bm{\theta}-\bm{f}}_2^2$.
+
+The gradient and Hessian of $f$ at $(0,0)$ are
+\begin{equation}
+\nabla f(0,0)=\begin{bmatrix}d\\e\end{bmatrix},
+\qquad
+\nabla^2 f(0,0)=
+\begin{bmatrix}
+2a & c\\
+c & 2b
+\end{bmatrix}.
+\end{equation}
+A Newton step to maximize $f$ solves
+\begin{equation}
+\nabla^2 f(0,0)\,\Delta\q = -\nabla f(0,0).
+\end{equation}
+The step is clamped to the local window $\norm{\Delta\q}_\infty\le h$ for safety.
+After the update, the step size $h$ is halved and the process is repeated for a small number of iterations.
+
+\section{Recovering modulation depth and absolute phase}
+
+Under the ideal model, the complex scalings satisfy
+\begin{equation}
+\alpha_+\approx \frac{\gamma}{2}e^{+\ii\phi_{\theta,0}},\qquad
+\alpha_-\approx \frac{\gamma}{2}e^{-\ii\phi_{\theta,0}}.
+\end{equation}
+Thus a practical estimate is
+\begin{equation}
+\hat{\gamma} \approx |\alpha_+|+|\alpha_-|,
+\qquad
+\hat{\phi}_{\theta,0}\approx \frac{1}{2}\big(\arg(\alpha_+) - \arg(\alpha_-)\big).
+\end{equation}
+
+\section{Notes on computation}
+
+Stage~1 builds correlation maps using FFTs (computing $\mathrm{uv}$, $\mathrm{uu}$, $\mathrm{vv}$, and overlap $n$) for each sideband, which is $O(HW\log(HW))$ per direction.
+Subpixel refinement evaluates the exact objective multiple times using FFT-based fractional shifts and is more expensive; in VP-SIM-v3 it is gated by QC.
+
+\section*{References}
+\nocite{*}
+\bibliographystyle{plain}
+\bibliography{vp_sim_v3_refs}
+
+\end{document}

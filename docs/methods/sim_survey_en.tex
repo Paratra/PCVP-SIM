@@ -1,0 +1,117 @@
+\documentclass[a4paper,10pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\usepackage[numbers,sort&compress]{natbib}
+
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+
+\title{Structured Illumination Microscopy (SIM):\\A Survey of the Linear Imaging and Reconstruction Workflow}
+\author{(Author information to be added)}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Structured Illumination Microscopy (SIM) is a wide-field super-resolution technique that achieves an approximately two-fold improvement in lateral resolution (and, in 3D-SIM, also in axial resolution) within a \emph{linear imaging} framework. By projecting spatially modulated illumination onto the sample, high-frequency specimen information is heterodyned into the passband of the microscope and can be recovered by spectral separation, shifting, and fusion in the Fourier domain.
+This survey follows the classical pipeline---acquisition $\rightarrow$ demodulation $\rightarrow$ parameter estimation $\rightarrow$ spectrum assembly/filtering $\rightarrow$ inverse Fourier transform $\rightarrow$ post-processing and quality control---and summarizes representative milestones, key algorithmic modules, and widely used open-source implementations.
+\end{abstract}
+
+\section{Workflow Overview}
+In linear SIM, structured illumination mixes specimen frequencies with the illumination spatial frequency, effectively translating otherwise unobservable high-frequency information into the observable band of the optical transfer function (OTF)\cite{gustafsson2000}. A typical 2D-SIM dataset uses three pattern orientations and three phase steps (nine raw frames), while 3D-SIM generally requires additional phase steps to separate extra spectral components\cite{gustafsson2008}.
+
+Figure~\ref{fig:workflow_en} sketches a simplified end-to-end workflow for linear SIM reconstruction.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  node distance=1.2cm,
+  box/.style={draw, rounded corners, align=center, minimum width=11.2cm, minimum height=0.95cm},
+  arrow/.style={-Latex, thick}
+]
+\node[box] (acq) {Image acquisition: raw SIM frames under multiple orientations/phases\\(pattern orientation $\times$ phase stepping)};
+\node[box, below=of acq] (demod) {Demodulation \& spectrum extraction: separate $0$th and $\pm 1$st order bands\\(FFT, linear demodulation / matrix inversion)};
+\node[box, below=of demod] (param) {Illumination/system parameter estimation: wave-vector, phase, modulation depth, PSF/OTF\\(cross-/auto-correlation, POP/IRT, blind estimation, PCA, \dots)};
+\node[box, below=of param] (merge) {Spectrum assembly \& filtering: shift bands, align, and fuse\\(OTF compensation, Wiener filtering, regularization/optimization)};
+\node[box, below=of merge] (ifft) {Inverse Fourier transform (IFFT): obtain super-resolved spatial-domain image};
+\node[box, below=of ifft] (post) {Post-processing \& QC: deconvolution/denoising, artifact suppression, reliability metrics};
+
+\draw[arrow] (acq) -- (demod);
+\draw[arrow] (demod) -- (param);
+\draw[arrow] (param) -- (merge);
+\draw[arrow] (merge) -- (ifft);
+\draw[arrow] (ifft) -- (post);
+\end{tikzpicture}
+\caption{A simplified linear-SIM workflow from acquisition to reconstruction and QC.}
+\label{fig:workflow_en}
+\end{figure}
+
+\section{Step 1 --- Image Acquisition}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{1997 --- Optical sectioning (OS-SIM):} Neil \emph{et al.} introduced structured illumination in a conventional wide-field microscope to achieve optical sectioning and suppress out-of-focus background\cite{neil1997}.
+  \item \textbf{1999--2000 --- Linear SIM and resolution doubling:} Heintzmann and Cremer proposed laterally modulated excitation concepts\cite{heintzmann1999}, followed by Gustafsson's experimental demonstration of $\sim 2\times$ lateral resolution improvement in linear SIM\cite{gustafsson2000}.
+  \item \textbf{2008 --- 3D-SIM:} Gustafsson \emph{et al.} developed 3D-SIM with a Fourier-domain reconstruction framework that improves both lateral and axial resolution\cite{gustafsson2008}.
+  \item \textbf{2009 --- Video-rate live-cell SIM:} Kner \emph{et al.} demonstrated high-speed SIM reaching up to $\sim 11$~Hz at $\sim 100$~nm resolution, enabling dynamic live-cell imaging\cite{kner2009}.
+  \item \textbf{2011 --- Live-cell 3D-SIM:} Shao \emph{et al.} reported live whole-cell 3D-SIM at up to $\sim 5$~s per volume with $\sim 120$~nm lateral and $\sim 360$~nm axial resolution\cite{shao2011}.
+  \item \textbf{2012 --- Multifocal/parallel SIM:} York \emph{et al.} introduced multifocal structured illumination to improve performance in thicker specimens\cite{york2012}.
+  \item \textbf{2024 --- Open-source hardware add-on:} Chrisnandy \emph{et al.} released an open-source SIM add-on (openSIM) intended to reduce cost and improve reproducibility\cite{chrisnandy2024opensim}.
+\end{itemize}
+
+\section{Step 2 --- Demodulation and Spectrum Extraction}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Foundational Fourier-domain demodulation:} Gustafsson laid out the core frequency-domain strategy: Fourier-transform phase-shifted images, separate the $0$th and $\pm 1$st order bands, shift them to their correct locations, and fuse them to extend the effective bandwidth\cite{gustafsson2000}.
+  \item \textbf{3D spectrum separation and fusion:} 3D-SIM requires separating additional components and applying 3D OTF compensation and band fusion\cite{gustafsson2008}.
+  \item \textbf{Robust phase extraction:} Wicker proposed a non-iterative auto-correlation method (Fourier-domain ACR) for estimating pattern phase\cite{wicker2013acr}, and related optimization strategies for improved robustness under challenging SNR and high-frequency fringes\cite{wicker2013phaseopt}.
+  \item \textbf{Open implementations:} Lal \emph{et al.} provided a detailed reconstruction tutorial and the OpenSIM codebase, covering demodulation, modulation-depth estimation, OTF compensation, and Wiener filtering\cite{lal2016opensim}.
+  \item \textbf{Spatial-domain alternatives:} Zhou \emph{et al.} introduced the image recombination transform (IRT) for accurate phase estimation and band extraction\cite{zhou2016irt}; Zhao \emph{et al.} generalized IRT for arbitrary phase steps and multicolor imaging\cite{zhao2021enhancedirt}.
+\end{itemize}
+
+\section{Step 3 --- Illumination Parameter Estimation}
+Illumination parameter estimation---pattern wave-vector, phase, modulation depth, and system PSF/OTF---is a major determinant of fidelity and a common source of SIM artifacts.
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{POP (Phase of Peak):} Shroff \emph{et al.} estimated phase shifts from spectral peaks (POP) and demonstrated lateral superresolution in experiments\cite{shroff2009,shroff2010}.
+  \item \textbf{Correlation-based methods:} Wicker and colleagues improved parameter estimation using cross-/auto-correlation and phase optimization\cite{wicker2013phaseopt,wicker2013acr}.
+  \item \textbf{Blind SIM with unknown patterns:} Mudry \emph{et al.} showed that, under suitable assumptions, it is possible to jointly recover specimen information and unknown speckle illuminations\cite{mudry2012}.
+  \item \textbf{Calibration + real-time GPU reconstruction:} The VIGOR framework performs offline calibration of illumination parameters and achieves multi-color video-rate SR-SIM with $<250$~ms display latency\cite{markwirth2019vigor}.
+  \item \textbf{PCA-SIM:} Qian \emph{et al.} proposed a principal-component-analysis based strategy for efficient and robust pattern parameter estimation\cite{qian2023pcasim}.
+\end{itemize}
+
+\section{Step 4 --- Spectrum Assembly and Reconstruction Algorithms}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Classical linear fusion + Wiener filtering:} After shifting bands into a common frequency coordinate system, weighted fusion and Wiener filtering are used to compensate the OTF while controlling noise amplification\cite{gustafsson2000}.
+  \item \textbf{3D OTF compensation:} 3D-SIM extends these ideas with 3D OTF compensation and fusion\cite{gustafsson2008}.
+  \item \textbf{Regularized and MAP reconstructions:} Luke{\v{s}} \emph{et al.} introduced MAP-SIM, a maximum-a-posteriori reconstruction with explicit regularization to suppress artifacts and improve robustness\cite{lukes2014mapsim}. (SIMToolbox provides related implementations\cite{ovesny2016simtoolbox}.)
+  \item \textbf{Open-source reconstruction packages:} FairSIM offers an ImageJ/Fiji plugin for interactive frequency-domain reconstruction and parameter tuning\cite{muller2016fairsim}.
+  \item \textbf{Hessian-SIM:} Huang \emph{et al.} used Hessian regularization in deconvolution to reduce artifacts and enable high spatiotemporal resolution at low photon budgets\cite{huang2018hessian}.
+  \item \textbf{HiFi-SIM:} Wen \emph{et al.} shaped the effective PSF/OTF toward an ``ideal'' form to improve fidelity and mitigate common artifacts\cite{wen2021hifisim}.
+  \item \textbf{BayesDL-SIM:} Liu \emph{et al.} combined physics-based forward models with Bayesian deep learning to provide uncertainty-aware reconstructions\cite{liu2025bayesdlsim}.
+\end{itemize}
+
+\section{Step 5 --- Image Formation, Post-processing, and QC}
+After spectrum fusion, an inverse Fourier transform yields the spatial-domain super-resolved image\cite{gustafsson2000}. Common post-processing steps include deconvolution to reduce residual blur, denoising/regularization, and explicit artifact/reliability assessment.
+
+Deep learning has been used to improve SIM performance under low light or reduced frame numbers\cite{jin2020dlsim}. More recently, uncertainty-aware approaches (e.g., BayesDL-SIM) aim to quantify reconstruction confidence and reduce the risk of misinterpreting artifacts as structures\cite{liu2025bayesdlsim}.
+
+\section{Open-source Tools and Implementations}
+\begin{itemize}[leftmargin=*]
+  \item \textbf{FairSIM} (ImageJ/Fiji)\cite{muller2016fairsim}.
+  \item \textbf{OpenSIM} (MATLAB tutorial implementation)\cite{lal2016opensim}.
+  \item \textbf{SIMToolbox} (MATLAB toolbox; includes OS-SIM and SR-SIM pipelines)\cite{ovesny2016simtoolbox}.
+  \item \textbf{Open-3DSIM} (open-source 3D-SIM reconstruction platform)\cite{cao2023open3dsim}.
+  \item \textbf{openSIM / openSIMMO} (open-source hardware add-on and fully-automated multicolor module)\cite{chrisnandy2024opensim,wang2025opensimmo}.
+\end{itemize}
+
+\section{Conclusion and Outlook}
+Linear SIM has evolved from a foundational frequency-mixing concept\cite{gustafsson2000} into a mature, widely used super-resolution modality, supported by advances in high-speed acquisition\cite{kner2009}, robust reconstruction\cite{wicker2013phaseopt,huang2018hessian,wen2021hifisim}, and a growing open-source ecosystem\cite{muller2016fairsim,ovesny2016simtoolbox}. Key trends include: (i) higher speed and larger scale via parallelization and GPU reconstruction\cite{markwirth2019vigor}, (ii) improved robustness and trustworthiness via physics-informed learning and uncertainty quantification\cite{jin2020dlsim,liu2025bayesdlsim}, and (iii) reduced barriers to adoption through open hardware and reproducible software stacks\cite{chrisnandy2024opensim}.
+
+\bibliographystyle{unsrtnat}
+\bibliography{sim_survey_refs}
+
+\end{document}

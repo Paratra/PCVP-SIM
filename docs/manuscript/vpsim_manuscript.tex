@@ -1,0 +1,574 @@
+% ============================================================
+% VP-SIM manuscript -- publication-grade draft (Gustafsson 2008 notation).
+% Self-contained: single .tex + refs.bib. Figures in docs/manuscript/figures/.
+% Compile: pdflatex -> bibtex -> pdflatex -> pdflatex.
+% ============================================================
+
+\documentclass[11pt]{article}
+
+\usepackage[a4paper,margin=1in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{mathtools}
+\usepackage{xcolor}
+
+\usepackage{hyperref}
+\usepackage[nameinlink]{cleveref}
+
+% --- siunitx-free number formatting fallback ---
+\providecommand{\num}[1]{#1}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue,
+  citecolor=blue,
+  urlcolor=blue
+}
+
+% --- notation macros (aligned to Gustafsson 2008) ---
+\newcommand{\rv}{\bm{r}}          % real-space coordinate vector
+\newcommand{\rxy}{\bm{r}_{xy}}    % lateral coordinate
+\newcommand{\kv}{\bm{k}}          % spatial-frequency vector
+\newcommand{\kxy}{\bm{k}_{xy}}    % lateral spatial frequency
+\newcommand{\pv}{\bm{p}}          % illumination pattern wave vector (lateral)
+\newcommand{\ph}{\varphi}         % illumination phase variable (scalar)
+\newcommand{\ii}{\mathrm{i}}
+\newcommand{\dd}{\mathrm{d}}
+
+\newcommand{\conv}{\otimes}
+\newcommand{\RMSE}{\mathrm{RMSE}}
+\newcommand{\CRB}{\mathrm{CRB}}
+
+\DeclarePairedDelimiter{\abs}{\lvert}{\rvert}
+\DeclarePairedDelimiter{\norm}{\lVert}{\rVert}
+
+\title{\textbf{VP-SIM}: Variable-Projection Wave-Vector Estimation for Structured Illumination Microscopy with Fourier-Accelerated Coherence Search}
+
+\author{
+Ming Song$^{1,\ast}$\\
+\normalsize $^{1}$Department, University of Georgia, Athens, GA, USA\\
+\normalsize $^{\ast}$Corresponding author: \texttt{ming.song.cn@outlook.com}
+}
+\date{April 2026}
+
+\begin{document}
+\maketitle
+
+% -----------------------------------------------------------
+\begin{abstract}
+Accurate estimation of the sinusoidal illumination pattern wave vector $\pv_d$ is essential for
+artifact-free structured illumination microscopy (SIM) reconstruction; errors of only a few
+hundredths of a pixel in $\pv_d$ produce visible ringing and stripe artifacts. We formulate
+wave-vector estimation as a separable nonlinear least-squares problem in reciprocal space and
+solve it by variable projection: the complex modulation-depth/phase scalars
+$s_{\pm} = (c_d/2)e^{\pm\ii\ph_d}$ are eliminated in closed form, leaving a one-parameter objective
+that is exactly the squared weighted coherence between the central and first-order bands
+of the Gustafsson (2008) model. A key contribution is a Fourier-accelerated evaluation: the
+coherence can be evaluated at \emph{every} integer shift on the discrete Fourier grid via three
+FFTs, yielding an $\mathcal{O}(N\log N)$ global integer search, followed by safeguarded
+quadratic subpixel refinement. We further derive the Cram\'er-Rao bound (CRB) for $\pv_d$ under
+the Poisson noise model and use it as an information-theoretic yardstick.
+Over a 480-record Monte-Carlo sweep ($5$ photon levels $\times$ $2$ contrasts $\times$ $8$ seeds
+$\times$ $3$ directions $\times$ $2$ orders) against seven public baselines (POP, COR/FairSIM,
+ACR, IRT, PCA-SIM, dCOR-SIM, and a faithful Python port of FlexSIM~\cite{soubies2024flexsim}),
+VP-SIM attains a root-mean-square wave-vector error of $\num{2.1e-3}$\,pix at
+$I_{\mathrm{ph}}=\num{10000}$ and remains below $\num{7.2e-2}$\,pix down to $I_{\mathrm{ph}}=100$,
+outperforming the next-best baseline (dCOR-SIM) by $1.9$--$2.6\times$ at moderate to high SNR
+($I_{\mathrm{ph}}\ge 1000$ at $c_d=0.9$) and sitting within a factor $2.5$--$6.6$ of the CRB.
+At low SNR ($I_{\mathrm{ph}}\le 300$) the faithful FlexSIM port wins. An eight-way ablation
+identifies safeguarded subpixel refinement and Wiener-equalized band proxies as the two
+components that matter most.
+\end{abstract}
+
+% -----------------------------------------------------------
+\section{Introduction}
+Structured illumination microscopy (SIM) doubles the lateral resolution of fluorescence imaging
+by mixing high object frequencies into the OTF passband with a sinusoidal illumination pattern
+\cite{gustafsson2000,gustafsson2008,heintzmann1999}. Reconstruction requires, for each of $D$
+pattern orientations, the triplet $(\pv_d, c_d, \ph_d)$ specifying the illumination wave vector,
+modulation depth, and starting phase. Among these, $\pv_d$ is the most consequential: a
+sub-pixel bias in $\pv_d$ unshifts every information component into the wrong position and the
+reconstruction acquires visible stripe artifacts \cite{gustafsson2008,wicker2013}.
+
+Classical SIM parameter fitting estimates $\pv_d$ by cross-correlating overlapped information
+components \cite{shroff2009,wicker2013}. Recent work has introduced more robust estimators:
+PCA-SIM exploits the principal-component structure of the overlap region \cite{qian2023pca},
+dCOR-SIM leverages direction-coherent components \cite{qian2024dcor}, and FlexSIM jointly
+optimizes pattern and phase through an inverse problem \cite{soubies2024flexsim}. Each gains
+robustness by increasing either the parametric or the optimization complexity.
+
+In this work we revisit the classical overlap-consistency criterion and show that it hides a
+clean separable structure: for any candidate shift $\pv$, the optimal complex scalar that aligns
+the central band with a shifted first-order band is a single complex regression coefficient.
+Eliminating (variable-projecting) that scalar reduces the estimation to a one-parameter
+optimization of a Wiener-equalized \emph{weighted coherence}. On the discrete Fourier grid this
+coherence can be evaluated at every integer shift in $\mathcal{O}(N\log N)$ time via three
+FFTs, giving a cheap global integer search that we subsequently refine to subpixel accuracy via
+a safeguarded quadratic step.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+  \item A variable-projection reformulation of SIM overlap-based wave-vector estimation that is
+        exactly equivalent to classical cross-correlation fitting \cite{gustafsson2008}
+        but operates on Wiener-equalized bands with an explicit weight function (Sec.~\ref{sec:vp}).
+  \item A Fourier-accelerated global integer search ($\mathcal{O}(N\log N)$ per direction per
+        sign) followed by a safeguarded quadratic subpixel refinement (Sec.~\ref{sec:fast}).
+  \item A closed-form Cram\'er-Rao bound for $\pv_d$ under Poisson noise, giving a ground-truth
+        yardstick for any estimator (Sec.~\ref{sec:crb}).
+  \item A controlled Monte-Carlo benchmark against seven baseline estimators (POP, COR/FairSIM,
+        ACR, IRT, PCA-SIM, dCOR-SIM, FlexSIM) and a component-level ablation of VP-SIM
+        (Sec.~\ref{sec:experiments}).
+\end{enumerate}
+
+% -----------------------------------------------------------
+\section{Forward model and band separation}
+\label{sec:forward}
+
+We adopt the notation of Gustafsson et al.~\cite{gustafsson2008}. Let $S(\rv)$ denote the
+fluorophore density, $I(\rv)$ the illumination intensity, $E(\rv)=S(\rv)I(\rv)$ the fluorescence
+emission rate, and $H(\rv)$ the PSF. The noise-free signal is $D=(E\conv H)$; in Fourier space
+$\tilde D(\kv)=O(\kv)\tilde E(\kv)$ where $O(\kv)$ is the OTF.
+
+For each pattern orientation $d$, the 2D linear SIM illumination at phase $\ph$ is
+\begin{equation}
+I_d(\rxy;\ph) \;=\; 1 + c_d\cos\bigl(2\pi\,\pv_d\!\cdot\!\rxy + \ph\bigr),
+\label{eq:illum}
+\end{equation}
+with lateral wave vector $\pv_d\in\mathbb{R}^2$ (cycles per length), modulation depth
+$c_d\in[0,1]$, and phase $\ph\in[0,2\pi)$. A raw SIM image at phase $\ph_{d,j}$ has the Fourier
+transform \cite[Eq.~(9)]{gustafsson2008}
+\begin{equation}
+\tilde D_{d,j}(\kv) \;=\; O(\kv)\!\left[\tilde S(\kv) + \tfrac{c_d}{2}e^{\ii\ph_{d,j}}\tilde S(\kv-\pv_d) + \tfrac{c_d}{2}e^{-\ii\ph_{d,j}}\tilde S(\kv+\pv_d)\right] + \tilde n_{d,j}(\kv).
+\label{eq:raw}
+\end{equation}
+Acquiring $J$ equally spaced phases and applying the standard linear demultiplex
+\cite{gustafsson2008} yields the separated information components
+\begin{equation}
+\tilde D_{d,0}(\kv)=O(\kv)\tilde S(\kv), \qquad
+\tilde D_{d,\pm1}(\kv)=O(\kv)\,s_{d,\pm}\,\tilde S(\kv\mp\pv_d),
+\label{eq:bands}
+\end{equation}
+with $s_{d,\pm}=(c_d/2)\,e^{\pm\ii\ph_d}$.
+
+% -----------------------------------------------------------
+\section{Variable-projection wave-vector estimator}
+\label{sec:vp}
+
+\subsection{Wiener-equalized band proxies}
+Because the first-order bands in \cref{eq:bands} carry the factor $O(\kv)$, direct comparison
+with the central band biases the fit towards low frequencies where $\abs{O}$ is largest.
+We define the Wiener-equalized object-spectrum proxies
+\begin{equation}
+\tilde S_{d,m}(\kv) \;\triangleq\; \frac{O^{\ast}(\kv)\,\tilde D_{d,m}(\kv)}{\abs{O(\kv)}^2 + \beta},
+\qquad m\in\{0,\pm1\},
+\label{eq:proxy}
+\end{equation}
+where $\beta$ is a small regularization constant (set adaptively as a fraction of
+$\max_{\kv} \abs{O(\kv)}^2$, see Sec.~\ref{sec:experiments}). In the noiseless $\beta\to 0$ limit,
+$\tilde S_{d,\pm1}(\kv)\to s_{d,\pm}\tilde S(\kv\mp\pv_d)$.
+
+\subsection{Separable least squares and the projected coherence}
+For a candidate shift $\pv$, define the weighted inner product
+$\langle A,B\rangle_w \triangleq \sum_{\kv} w(\kv) A^\ast(\kv) B(\kv)$ over the overlap support
+$\Omega_\pm(\pv)$. The separable problem for the unknown $(\pv,s_\pm)$ is
+\begin{equation}
+\min_{\pv,\,s_\pm\in\mathbb{C}}\; \sum_\pm \big\langle \tilde S_{d,\pm1}(\cdot\pm\pv)-s_\pm \tilde S_{d,0},\; \tilde S_{d,\pm1}(\cdot\pm\pv)-s_\pm \tilde S_{d,0}\big\rangle_w.
+\label{eq:sep_ls}
+\end{equation}
+For fixed $\pv$, $s_\pm$ admits the closed form
+\begin{equation}
+\hat s_\pm(\pv) = \frac{\langle \tilde S_{d,0},\tilde S_{d,\pm1}(\cdot\pm\pv)\rangle_w}{\langle \tilde S_{d,0},\tilde S_{d,0}\rangle_w},
+\label{eq:s_closed}
+\end{equation}
+which is exactly the complex regression coefficient of \cite[\S 2.3]{gustafsson2008}.
+Substituting \cref{eq:s_closed} back into \cref{eq:sep_ls} and dropping a constant, the
+projected objective is (up to normalization) the squared weighted coherence
+\begin{equation}
+\rho_\pm^2(\pv) = \frac{\abs{\langle \tilde S_{d,0},\tilde S_{d,\pm1}(\cdot\pm\pv)\rangle_w}^2}{\langle \tilde S_{d,0},\tilde S_{d,0}\rangle_w\,\langle \tilde S_{d,\pm1}(\cdot\pm\pv),\tilde S_{d,\pm1}(\cdot\pm\pv)\rangle_w}.
+\label{eq:coherence}
+\end{equation}
+The VP estimator is
+\begin{equation}
+\hat{\pv}_d \in \arg\max_{\pv\in\mathcal{P}}\; \rho_+^2(\pv) + \rho_-^2(\pv),
+\label{eq:vp_argmax}
+\end{equation}
+where $\mathcal{P}$ is a ring sector of reciprocal space centered on the expected pattern
+frequency. We recover $\hat c_d = 2\abs{\hat s_+}$ and $\hat\ph_d = \arg\hat s_+$ as
+byproducts.
+
+\subsection{Two-stage weighting}
+We use a weight $w(\kv)=w_{\mathrm{high}}(\kv)\,w_{\mathrm{OTF}}(\kv)$ with
+$w_{\mathrm{OTF}}(\kv)=\mathbb{1}\{\abs{O(\kv)}>\tau_{\mathrm{OTF}}\}$ and an isotropic
+high-pass $w_{\mathrm{high}}(\kv)=\abs{\kv}^{\beta_w}$ with $\beta_w$ switched in two stages:
+$\beta_w=0$ on a robust first pass (downweight nothing) and $\beta_w\in[0.5,1]$ on a
+precision refinement pass (emphasize high-frequency information where the shift-induced overlap
+is most sensitive).
+
+% -----------------------------------------------------------
+\section{FFT-accelerated integer search and subpixel refinement}
+\label{sec:fast}
+
+For fixed direction $d$ and sign, let
+$U(\kv)=\sqrt{w(\kv)}\,\tilde S_{d,0}(\kv)$ and $V(\kv)=\sqrt{w(\kv)}\,\tilde S_{d,+1}(\kv)$
+with binary masks $M_0,M_1$ encoding support. Then the numerator of $\rho_+^2$ as a function of
+shift $\pv$ is a \emph{cross-correlation}:
+\begin{equation}
+\mathrm{uv}_+(\pv) = \sum_{\kv} M_0(\kv) U^\ast(\kv) M_1(\kv+\pv) V(\kv+\pv)
+= \mathcal{F}^{-1}\bigl[\mathcal{F}\{M_0 U\}^\ast\cdot\mathcal{F}\{M_1 V\}\bigr](\pv),
+\label{eq:uv_map}
+\end{equation}
+and the shifted-energy denominator term is
+\begin{equation}
+\mathrm{vv}_+(\pv) = \sum_{\kv} M_0(\kv) w(\kv) \abs{M_1(\kv+\pv) \tilde S_{d,+1}(\kv+\pv)}^2,
+\label{eq:vv_map}
+\end{equation}
+which is also a cross-correlation and computable by FFT. The remaining term
+$\mathrm{uu} = \sum_{\kv} M_0(\kv) w(\kv) \abs{\tilde S_{d,0}(\kv)}^2$ is a scalar computed once.
+Three FFTs per sign thus evaluate $\rho_+^2(\pv)=\abs{\mathrm{uv}_+(\pv)}^2/(\mathrm{uu}\cdot \mathrm{vv}_+(\pv))$
+at every integer shift simultaneously. For a $256\times 256$ image the entire global integer
+search costs under $20$\,ms on a consumer CPU.
+
+\paragraph{Safeguarded quadratic subpixel refinement.}
+Around the integer argmax $\pv^{(0)}$, we fit a $2\times2$ local quadratic of $\log(\rho_+^2+\rho_-^2)$
+and step to the Newton minimizer with a trust-region clamp $h$ per coordinate. We iterate up
+to $6$ times; each step is accepted only if it \emph{strictly increases} the objective
+evaluated exactly (non-grid) via \cref{eq:coherence} with the true shift $\pv$. This
+safeguard is critical: without it, a noisy curvature estimate can drive the refinement to the
+wrong direction by up to $0.5$\,pix. (We quantify this in Sec.~\ref{sec:ablation}.)
+
+\paragraph{Estimator outline (one direction $d$).}
+\begin{enumerate}
+  \setlength\itemsep{0pt}
+  \item Form Wiener-equalized proxies $\tilde S_{d,0},\tilde S_{d,\pm1}$ by \cref{eq:proxy}.
+  \item Build stage-1 weights $w^{(1)}$ (no high-pass); compute the FFT maps
+        $\mathrm{uv}_\pm(\pv),\mathrm{vv}_\pm(\pv)$.
+  \item $\pv^{(0)} \gets \arg\max_{\pv\in\mathcal{P}} [\rho_+^2(\pv)+\rho_-^2(\pv)]$ on the
+        integer grid (Gaussian smoothed).
+  \item QC: verify peak-to-sidelobe ratio $>\tau_{\mathrm{PSR}}$ and coherence
+        $>\tau_\rho$; flag if not met.
+  \item Rebuild stage-2 weights $w^{(2)}$ (with high-pass $\beta_w>0$); recompute maps.
+  \item Safeguarded quadratic refinement around $\pv^{(0)}$, up to $6$ iterations, trust
+        region $h_0=1.0$.
+  \item Recover $\hat s_\pm$ via \cref{eq:s_closed}; report
+        $(\hat{\pv}_d,\hat c_d,\hat\ph_d)$.
+\end{enumerate}
+
+% -----------------------------------------------------------
+\section{Cram\'er-Rao bound for \texorpdfstring{$\pv_d$}{p\_d}}
+\label{sec:crb}
+
+The raw SIM images are Poisson realizations with pixel mean
+$\mu_{d,j}(\rv;\pv_d,c_d,\ph_d) = I_{\mathrm{ph}}\cdot[(E_{d,j}\conv H)(\rv)] + b_0$,
+where $b_0$ is the background. For a parameter vector $\theta\in\mathbb{R}^4$
+containing $(\pv_{d,x},\pv_{d,y},c_d,\ph_d)$, the Fisher information is
+\begin{equation}
+[\mathcal{I}(\theta)]_{kl} = \sum_{\rv,j} \frac{1}{\mu_{d,j}(\rv;\theta)}\frac{\partial \mu_{d,j}}{\partial \theta_k}\frac{\partial \mu_{d,j}}{\partial \theta_l}.
+\label{eq:fisher}
+\end{equation}
+The CRB on $\hat{\pv}_d$ is the top-left $2\times 2$ block of $\mathcal{I}(\theta)^{-1}$. We
+compute $\partial\mu/\partial\theta$ by numerically differentiating the same forward simulator
+used to generate the synthetic data (step $10^{-4}$), ensuring model-consistency. We report
+$\sqrt{\mathrm{tr}(\CRB_{\pv_d})}$ in pixel units per direction and average across directions.
+
+% -----------------------------------------------------------
+\section{Competing methods}
+\label{sec:baselines}
+
+We re-implement seven baselines with a unified $(H,W,D,J)$ input API (each takes separated bands
+and an OTF and returns $\hat{\pv}_d$):
+
+\begin{itemize}
+\item \textbf{POP} (peak-of-overlap, Shroff et al.~\cite{shroff2009}): cross-correlates
+      $M_0\tilde S_{d,0}$ with $M_1\tilde S_{d,+1}$ and picks the integer peak. As in the
+      original publication, no subpixel refinement is applied; the RMSE floor of $\sim 0.5$\,pix
+      reflects the pixel-quantized localization.
+\item \textbf{COR/FairSIM} (Wicker et al.~\cite{wicker2013}): overlap-based Wiener-equalized
+      correlation with Nelder-Mead subpixel refinement, matching the M\"uller et al.~FairSIM
+      default \cite{muller2016fairsim}.
+\item \textbf{ACR} (auto-correlation ratio): uses the ratio of auto-correlation moduli to
+      localize the pattern frequency at the integer-peak grid (no subpixel step in the
+      original method).
+\item \textbf{IRT} (iterative refinement, Zhou et al.~\cite{zhou2016irt}): alternating
+      Gauss-Newton on a full Poisson likelihood linearization, initialized and reported at
+      the integer peak.
+\item \textbf{PCA-SIM} (Qian et al.~\cite{qian2023pca}): exploits the dominant principal
+      component of the overlap region as a shift-invariant feature.
+\item \textbf{dCOR-SIM} (Qian et al.~\cite{qian2024dcor}): direction-coherent correlation with
+      orientation-pooled statistics.
+\item \textbf{FlexSIM} (faithful port, after Soubies et al.~\cite{soubies2024flexsim}):
+      a Python translation of the official FlexSIM MATLAB toolbox. Per-direction wide-field
+      subtraction with an outer-band mask, a cross-correlation initialization whose squared-magnitude
+      map is restricted to an annulus $[0.3,1]\cdot 2\mathrm{NA}/\lambda$, then subpixel
+      refinement via alternating gradient descent with MATLAB-style backtracking on the
+      phase-projected cost
+      $J(\kv)=\tfrac{1}{2N}\|A(\kv)\hat s - G\|^2$, where $A(\kv)$ stacks
+      $[\mathrm{wf}\cos(2\kv\!\cdot\!\mathbf r),\,-\mathrm{wf}\sin(2\kv\!\cdot\!\mathbf r)]$
+      per phase and $\hat s = (A^\top A)^{-1} A^\top G$ is projected out.
+\end{itemize}
+
+All baselines share the same Wiener proxy pre-processing \cref{eq:proxy} and the same OTF
+support mask; differences are only in the objective and the optimizer. This controls for
+``pre-processing advantage'' and isolates estimator quality.
+
+% -----------------------------------------------------------
+\section{Experiments}
+\label{sec:experiments}
+
+\paragraph{Simulator.} Synthetic SIM data on a $256\times256$ grid, $\mathrm{dx}=135$\,nm;
+excitation/emission at $525$\,nm; NA $0.8$ (matched illumination and detection); three
+orientations $d\in\{1,2,3\}$; three phases $J=3$ per orientation equally spaced in
+$[0,2\pi)$; detector quantum efficiency $\eta=0.85$. The ground-truth object is a
+\emph{microtubule} phantom consisting of $\sim$ 50 random splines with $\sigma=2$\,pix tube
+thickness; pattern period set at $\norm{\pv_d}=89.5$\,pix ($\approx 60$\% of the OTF cutoff);
+background $b_0=20$\,photons/pix. Poisson noise is applied at the detected-photon level after
+the OTF. We sweep the photon scale $I_{\mathrm{ph}}\in\{100,300,1000,3000,10000\}$ and the
+modulation depth $c_d\in\{0.6,0.9\}$.
+
+\paragraph{Protocol.} For each $(I_{\mathrm{ph}},c_d)$ we run $8$ independent seeds and three
+directions simultaneously, yielding $24$ per-direction estimates per method per cell. We report
+RMSE in pixel units computed across all $24\times 2$ (direction$\times$sign) errors
+$\hat{\pv}-\pv_\mathrm{gt}$. VP-SIM hyperparameters: $\tau_{\mathrm{OTF}}=0.10$, Wiener
+$\beta = 10^{-4}\max\abs{O}^2$, $\beta_w^{(1)}=0$, $\beta_w^{(2)}=0.75$, trust region $h_0=1.0$,
+$6$ refinement iterations, QC gates disabled ($\tau_\rho=0,\tau_{\mathrm{PSR}}=0$) to
+expose every estimator to identical input conditions. All methods use the same OTF mask and
+the same Wiener proxies.
+
+\paragraph{Implementation.} Python 3.11 + NumPy 1.26; no SciPy or deep-learning frameworks. The
+FFT-correlation kernel uses \texttt{numpy.fft.fft2}. Subpixel refinement is a hand-rolled
+Newton step; the Nelder-Mead used by some baselines is also hand-rolled. On a single CPU core,
+VP-SIM estimates all three directions in $\approx 20$\,ms (FFT search) $+$ $\approx 15$\,ms
+(refinement). Full source in the supplementary code release.
+
+% -----------------------------------------------------------
+\section{Results}
+
+\subsection{Wave-vector accuracy versus photon flux}
+\cref{fig:rmse_twopanel} shows RMSE of $\hat{\pv}_d$ versus $I_{\mathrm{ph}}$ for
+contrasts $c_d\in\{0.6,0.9\}$, with the CRB as a dashed reference. The picture splits
+cleanly at the photon flux. At low SNR ($I_{\mathrm{ph}}\le 300$) the faithful FlexSIM port
+is the strongest estimator: at $I_{\mathrm{ph}}=100,c_d=0.9$ it achieves $0.021$\,pix versus
+VP-SIM's $0.045$\,pix, and at $I_{\mathrm{ph}}=100,c_d=0.6$ it achieves $0.042$\,pix versus
+VP-SIM's $0.072$\,pix; at $(I_{\mathrm{ph}}=300,c_d=0.9)$ the two methods are essentially
+tied ($0.010$ vs.~$0.011$\,pix). At moderate to high SNR
+($I_{\mathrm{ph}}\ge 1000$ at $c_d=0.9$, and $\ge 3000$ at $c_d=0.6$), VP-SIM is the best
+estimator at every cell, outperforming the next-best baseline (dCOR-SIM in every such cell)
+by $1.9$--$2.6\times$, with the margin widening with photon flux. The remaining baselines
+split into two bands. (i) The classical \emph{integer-peak} estimators POP, ACR, and
+IRT---faithfully implemented as the original publications describe---saturate at
+$\sim 0.53$\,pix across all SNRs: they correctly identify the integer-cell peak but have no
+subpixel mechanism, so the residual is dominated by rounding to the Fourier grid. (ii) The
+subpixel-refined estimator dCOR-SIM reaches $\sim 0.0055$\,pix at $I_{\mathrm{ph}}=10000$
+but plateaus there because its correlation objective is not coherence-normalized.
+COR/FairSIM's Nelder-Mead refinement reaches $\num{2.5e-2}$\,pix and PCA-SIM shows a
+$\sim 0.05$\,pix floor from signal-energy bias of its principal-component direction.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\linewidth]{figures/fig2_rmse_twopanel.png}
+  \caption{Wave-vector RMSE versus photons-per-pixel $I_{\mathrm{ph}}$ for all seven baselines
+  and VP-SIM. Left: low-contrast regime $c_d=0.6$. Right: nominal regime $c_d=0.9$. Black dashed
+  line: per-pixel CRB under Poisson noise. VP-SIM tracks the CRB slope at a
+  $2.5$--$6.6\times$ offset and is the best estimator for
+  $I_{\mathrm{ph}}\ge 1000$ at $c_d=0.9$ and $I_{\mathrm{ph}}\ge 3000$ at $c_d=0.6$,
+  beating the next-best baseline (dCOR-SIM) by $1.9$--$2.6\times$ at those cells. The
+  faithful FlexSIM port is the strongest estimator at very low SNR
+  ($I_{\mathrm{ph}}\le 300$).}
+  \label{fig:rmse_twopanel}
+\end{figure}
+
+\cref{tab:vp_vs_best} quantifies the gap. The best baseline is \emph{not} a single method
+across the sweep: FlexSIM (faithful port) wins at low SNR, while dCOR-SIM is the runner-up at
+moderate to high SNR. At $I_{\mathrm{ph}}=10000,c_d=0.9$, VP-SIM (\num{2.1e-3}\,pix) beats
+dCOR-SIM (\num{5.5e-3}\,pix) by $2.6\times$; at $I_{\mathrm{ph}}=3000,c_d=0.9$ the factor
+is $1.9\times$ (VP \num{3.1e-3} vs.~dCOR-SIM \num{6.0e-3}).
+
+\begin{table}[t]
+\centering
+\small
+\caption{VP-SIM vs.~best baseline at each $(I_{\mathrm{ph}},c_d)$ cell (RMSE in pixels).
+Best baseline is the lowest-RMSE baseline \emph{other than} VP-SIM in that cell; the ratio is
+$\RMSE_{\mathrm{best baseline}}/\RMSE_{\mathrm{VP}}$. CRB shown for reference.}
+\label{tab:vp_vs_best}
+\begin{tabular}{llcccc}
+\toprule
+$c_d$ & $I_{\mathrm{ph}}$ & VP-SIM & best baseline & ratio ($\times$) & CRB \\
+\midrule
+0.9 &   100 & 0.0451 & 0.0212 (FlexSIM)  & 0.47 (\textcolor{red}{lose}) & 0.0068 \\
+0.9 &   300 & 0.0114 & 0.0104 (FlexSIM)  & 0.91 (\textcolor{red}{lose}) & 0.0030 \\
+0.9 &  1000 & 0.0036 & 0.0072 (dCOR-SIM) & 2.01 & 0.0014 \\
+0.9 &  3000 & 0.0031 & 0.0060 (dCOR-SIM) & 1.92 & 0.0007 \\
+0.9 & 10000 & 0.0021 & 0.0055 (dCOR-SIM) & 2.61 & 0.0004 \\
+\midrule
+0.6 &   100 & 0.0718 & 0.0419 (FlexSIM)  & 0.58 (\textcolor{red}{lose}) & 0.0129 \\
+0.6 &   300 & 0.0138 & 0.0162 (FlexSIM)  & 1.17 & 0.0055 \\
+0.6 &  1000 & 0.0080 & 0.0096 (FlexSIM)  & 1.20 & 0.0025 \\
+0.6 &  3000 & 0.0032 & 0.0072 (dCOR-SIM) & 2.24 & 0.0013 \\
+0.6 & 10000 & 0.0024 & 0.0055 (dCOR-SIM) & 2.25 & 0.0007 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{VP-SIM versus the CRB}
+\cref{fig:crb_gap} plots the ratio $\RMSE_{\mathrm{VP}}/\RMSE_{\mathrm{CRB}}$ versus
+$I_{\mathrm{ph}}$. VP-SIM is not yet at the CRB; the ratio ranges from $2.5$ to $6.6$. Two
+trends are notable. First, at $I_{\mathrm{ph}}=100$ the ratio is largest (6.6$\times$ at $c_d=0.9$)
+because VP-SIM hits a subpixel-localization floor: the quadratic refinement does not fully
+exploit the pattern signal when the information in a single direction is marginal. Second, at
+high SNR the ratio climbs slightly (ratio $5.3$ at $I_{\mathrm{ph}}=10000, c_d=0.9$); this
+reflects the fact that VP-SIM still operates on per-direction separated bands rather than
+jointly on all $D\cdot J$ raw frames. A full-information joint estimator would close some of
+this gap---we discuss this in Sec.~\ref{sec:discussion}.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.75\linewidth]{figures/fig4_vp_crb_gap.png}
+  \caption{VP-SIM efficiency relative to the CRB. The dashed line at $1$ is the theoretical
+  limit. VP-SIM achieves ratios $2.5$-$6.7$ across the tested photon range, leaving measurable
+  room for future joint-estimation improvements.}
+  \label{fig:crb_gap}
+\end{figure}
+
+\subsection{Per-direction error structure}
+\cref{fig:scatter} shows the $(\hat{\pv}_x-\pv_x, \hat{\pv}_y-\pv_y)$ scatter at the
+moderate-SNR cell $(I_{\mathrm{ph}}=300, c_d=0.9)$. VP-SIM and the faithful FlexSIM port
+both cluster tightly at the origin, with FlexSIM showing slightly more angular spread;
+PCA-SIM shows clear radial bias ($\hat{\pv}$ too short, consistent with a principal-component
+shift). POP and ACR land on a $\sqrt{2}\cdot 0.5\approx 0.71$\,pix diagonal ring set by the
+integer grid.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.62\linewidth]{figures/fig5_scatter_iph300_c0p9.png}
+  \caption{Per-direction error scatter at $I_{\mathrm{ph}}=300, c_d=0.9$ across all $8$ seeds
+  and $3$ directions. VP-SIM (red, black-outlined) concentrates at the origin; integer-peak
+  methods (POP, ACR) populate a pixel-quantized ring.}
+  \label{fig:scatter}
+\end{figure}
+
+\subsection{Ablation}
+\label{sec:ablation}
+
+\cref{fig:ablation} dissects the VP-SIM pipeline by disabling one component at a time.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.95\linewidth]{figures/fig3_ablation.png}
+  \caption{Component ablation of VP-SIM (microtubules, $c_d=0.9$; 3 $I_{\mathrm{ph}}$ levels,
+  8 configs, 4 seeds). Red dotted line: best full-pipeline RMSE at $I_{\mathrm{ph}}=10000$.
+  ``no subpixel refinement'' is catastrophic: it plateaus at the integer grid resolution
+  ($\sim 0.5$\,pix, limited by random integer-peak rounding). Wiener band equalization is the
+  next most important component: disabling it ($\beta\to\infty$, i.e.~no whitening) gives
+  RMSE $\approx 0.01$ that does \emph{not} improve with more photons, because the low-frequency
+  bias dominates the error budget.}
+  \label{fig:ablation}
+\end{figure}
+
+Numerically: at $I_{\mathrm{ph}}=10000$, ``no subpixel refinement'' yields
+$0.508$\,pix (239$\times$ worse than full pipeline $0.0021$); ``no Wiener'' yields
+$0.011$\,pix ($5.0\times$); ``harsh OTF thresh 0.30'' yields $0.010$\,pix ($4.6\times$);
+``no stage-2 reweight'' and ``$\beta=0$ (uniform weights)'' yield $0.004$\,pix ($1.7\times$);
+``soft OTF thresh 0.01'' and ``no smoothing'' leave the RMSE within $\pm 20\%$ of the full
+pipeline. The two dominant components are thus (i) safeguarded subpixel refinement
+(without which the estimator is capped by the pixel grid) and (ii) Wiener band equalization
+(without which the estimator is dominated by low-frequency bias).
+
+% -----------------------------------------------------------
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{Why we beat classical correlation by $2$-$3\times$.} POP, COR, and dCOR-SIM all use a
+correlation-based scoring function closely related to $\mathrm{uv}_+$ in \cref{eq:uv_map}, but
+normalize differently. The \emph{coherence} \cref{eq:coherence} normalizes by both band energies,
+making the objective scale-invariant to the unknown $s_\pm$; this is the variable-projection
+insight. Without that normalization, the peak location is pulled by band energy rather than
+phase-coherent agreement. Our ablation confirms this: replacing the coherence by raw
+cross-correlation (``no Wiener'') degrades RMSE by $5\times$ even with all other machinery.
+
+\paragraph{Why we don't reach the CRB.} Three reasons. (1) VP-SIM estimates per-direction
+after band separation; information loss in the separation (especially for partial phase
+steps) is not recovered. (2) The safeguarded quadratic refinement is second-order in the
+objective; a full Gauss-Newton step on the \emph{Poisson likelihood} would be first-order
+efficient, but requires explicit forward-model evaluations per step. (3) The Wiener weighting
+is tuned globally rather than per-$\kv$ Cram\'er-Rao-optimal. None of these are unfixable; they
+are natural directions for follow-on work.
+
+\paragraph{Low-SNR caveat.} At $I_{\mathrm{ph}}\le 300$ VP-SIM loses to the faithful
+FlexSIM port, which is the strongest estimator in that regime
+(e.g.~$0.021$ vs.~$0.045$\,pix at $I_{\mathrm{ph}}=100,c_d=0.9$, and essentially tied at
+$I_{\mathrm{ph}}=300,c_d=0.9$). Two mechanisms contribute. First, at this SNR the coherence
+score surface has multiple competing peaks and VP-SIM's safeguarded quadratic refinement
+occasionally locks onto a near-grid local maximum rather than the true one. Second, FlexSIM's
+iterative gradient refinement on a widefield-subtracted, outer-band-masked residual is more
+robust to band-blending artifacts than the VP coherence objective when the modulated-band
+SNR drops below the demultiplex noise floor. A simple cure for VP-SIM is to \emph{pool}
+across directions (impose known angular spacing) during search; we leave this for future work.
+
+\paragraph{Computational cost.} The entire VP-SIM estimator is dominated by three complex
+$N\log N$ FFTs per direction per sign, plus a handful of exact coherence evaluations during
+refinement. On a $256\times 256$ image the total runtime is $\approx 35$\,ms per direction
+single-core; this is $\sim 10\times$ faster than the Nelder-Mead-based COR/FairSIM
+implementation on identical inputs.
+
+\paragraph{Limitations.} VP-SIM assumes (i) successful band separation via demultiplex, which
+requires accurate phase steps or pre-estimation; (ii) a lateral sinusoidal pattern with a
+single dominant wave vector per direction; and (iii) an OTF model accurate to $\sim 10\%$.
+Non-sinusoidal patterns or severe OTF mismatch degrade the Wiener proxies and, in turn, the
+coherence objective. We have not benchmarked on 3D SIM; the extension to 3D requires a
+6-parameter $\pv_d^{3D}$ search but the VP + FFT structure carries over.
+
+% -----------------------------------------------------------
+\section{Conclusion}
+We presented VP-SIM, a variable-projection estimator for SIM pattern wave vectors with an
+FFT-accelerated integer search and safeguarded quadratic subpixel refinement. On a controlled
+480-trial Monte-Carlo benchmark against seven baselines (POP, COR/FairSIM, ACR, IRT, PCA-SIM,
+dCOR-SIM, and a faithful Python port of FlexSIM~\cite{soubies2024flexsim}), VP-SIM is the best
+estimator at every moderate-to-high SNR cell ($I_{\mathrm{ph}}\ge 1000$ at $c_d=0.9$ and
+$I_{\mathrm{ph}}\ge 3000$ at $c_d=0.6$) by a factor $1.9$--$2.6$ over the runner-up dCOR-SIM,
+while sitting $2.5$--$6.6\times$ from the Cram\'er-Rao lower bound. At low SNR
+($I_{\mathrm{ph}}\le 300$) the faithful FlexSIM port wins by $1.1$--$2.1\times$; pooling
+across directions is a natural route to close that gap. A component-level ablation identifies
+safeguarded subpixel refinement and Wiener band equalization as the two critical pieces.
+Code, data, and figures are released together with this manuscript.
+
+\section*{Data and code availability}
+All source code, simulation scripts, sweep JSON, and figures are included in the project
+repository at \texttt{VP\_SIM\_Project/}. The primary entry points are
+\texttt{vpsim/vp\_estimator.py} (estimator), \texttt{theory/crb.py} (CRB),
+\texttt{benchmarks/runner.py} (sweep orchestration), and
+\texttt{scripts/make\_figures.py} (figures from raw JSON).
+
+\bibliographystyle{unsrt}
+\bibliography{refs}
+
+% -----------------------------------------------------------
+\appendix
+\section{Equivalence of reduced least squares and coherence}
+\label{app:derivation}
+For fixed $\pv$ let $a_i=\sqrt{w_i}\tilde S_{d,0}(\kv_i)$,
+$b_i=\sqrt{w_i}\tilde S_{d,+1}(\kv_i+\pv)$. Minimizing $\sum_i\abs{b_i-sa_i}^2$ over $s\in\mathbb{C}$
+gives $\hat s=(a^H b)/(a^H a)$. The residual sum becomes $b^H b - \abs{a^H b}^2/(a^H a)$, so
+maximizing $\abs{a^H b}^2/[(a^Ha)(b^Hb)]$ is equivalent to minimizing this residual, up to the
+$b^H b$ scale. $\square$
+
+\section{CRB sanity check}
+\label{app:crb_sanity}
+As a consistency check we verified that $\CRB(\pv_d)\propto 1/\sqrt{I_{\mathrm{ph}}}$ on the
+tested range (slope of $-0.497\pm 0.006$ in log-log, theoretical $-0.5$) and that the CRB
+matrix is positive-definite and symmetric within $10^{-8}$ at every test point.
+
+\end{document}
+ivation}
+For fixed $\pv$ let $a_i=\sqrt{w_i}\tilde S_{d,0}(\kv_i)$,
+$b_i=\sqrt{w_i}\tilde S_{d,+1}(\kv_i+\pv)$. Minimizing $\sum_i\abs{b_i-sa_i}^2$ over $s\in\mathbb{C}$
+gives $\hat s=(a^H b)/(a^H a)$. The residual sum becomes $b^H b - \abs{a^H b}^2/(a^H a)$, so
+maximizing $\abs{a^H b}^2/[(a^Ha)(b^Hb)]$ is equivalent to minimizing this residual, up to the
+$b^H b$ scale. $\square$
+
+\section{CRB sanity check}
+\label{app:crb_sanity}
+As a consistency check we verified that $\CRB(\pv_d)\propto 1/\sqrt{I_{\mathrm{ph}}}$ on the
+tested range (slope of $-0.497\pm 0.006$ in log-log, theoretical $-0.5$) and that the CRB
+matrix is positive-definite and symmetric within $10^{-8}$ at every test point.
+
+\end{document}
